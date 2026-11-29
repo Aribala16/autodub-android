@@ -26,13 +26,6 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.min
 
-/**
- * Full on-device Android Auto-Dub pipeline:
- * 1. Extracts 16kHz PCM audio via MediaExtractor/MediaCodec.
- * 2. Detects speech segments (VAD) & transcribes timestamps (Whisper API or local ASR hook).
- * 3. Translates segments offline via Google ML Kit On-Device Translation.
- * 4. Synthesizes voice clips via Android TTS, fits duration to slot, and writes a 16kHz stereo WAV + SRT.
- */
 class AndroidAutoDubEngine(private val context: Context) {
 
     data class TargetLang(
@@ -67,10 +60,6 @@ class AndroidAutoDubEngine(private val context: Context) {
         )
     }
 
-    /**
-     * Optional OpenAI-compatible Whisper endpoint (or local whisper.cpp server URL).
-     * Leave blank to use built-in VAD + local speech segmenter fallback.
-     */
     var whisperApiUrl: String = ""
     var whisperApiKey: String = ""
 
@@ -90,16 +79,13 @@ class AndroidAutoDubEngine(private val context: Context) {
             return@withContext DubResult(outWav, outSrt)
         }
 
-        // 1. Extract 16kHz mono PCM
         onProgress(10, "Extracting audio track...")
         val extracted = AudioExtractor.extractMono16kPcm(context, videoUri)
 
-        // 2. Transcribe with timestamps
         onProgress(28, "Detecting speech & transcribing...")
         val rawSegments = transcribeWithTimestamps(extracted.pcm16Mono16k, cacheDir)
         require(rawSegments.isNotEmpty()) { "No spoken dialogue detected in video." }
 
-        // 3. Offline ML Kit Translation
         onProgress(48, "Preparing offline ${targetLang.displayName} translator...")
         val options = TranslatorOptions.Builder()
             .setSourceLanguage(TranslateLanguage.ENGLISH)
@@ -117,20 +103,14 @@ class AndroidAutoDubEngine(private val context: Context) {
         }
         translator.close()
 
-        // Write SRT file
         val srtBuilder = StringBuilder()
         for (s in translatedSegments) {
-            srtBuilder.append("${s.index}
-")
-            srtBuilder.append("${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}
-")
-            srtBuilder.append("${s.translatedText}
-
-")
+            srtBuilder.append("${s.index}\n")
+            srtBuilder.append("${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n")
+            srtBuilder.append("${s.translatedText}\n\n")
         }
         outSrt.writeText(srtBuilder.toString(), Charsets.UTF_8)
 
-        // 4. Synthesize TTS clips & assemble synchronized WAV timeline
         onProgress(68, "Synthesizing ${targetLang.displayName} voice...")
         val sampleRate = 16000
         val totalSamples = (extracted.durationSeconds * sampleRate).toInt().coerceAtLeast(sampleRate)
@@ -178,10 +158,6 @@ class AndroidAutoDubEngine(private val context: Context) {
         DubResult(outWav, outSrt)
     }
 
-    /**
-     * Transcribes PCM audio using a configured Whisper endpoint (or local whisper.cpp server),
-     * falling back to energy-based Voice Activity Detection (VAD) segmentation.
-     */
     private fun transcribeWithTimestamps(pcm16k: ShortArray, tempDir: File): List<DubSegment> {
         if (whisperApiUrl.isNotBlank()) {
             val wavTemp = File(tempDir, "whisper_in.wav")
@@ -206,23 +182,19 @@ class AndroidAutoDubEngine(private val context: Context) {
             }
             conn.outputStream.use { out ->
                 fun writeField(name: String, value: String) {
-                    out.write("--$boundary
-Content-Disposition: form-data; name="$name"
-
-$value
-".toByteArray())
+                    val part = "--$boundary\r\n" +
+                        "Content-Disposition: form-data; name=\"$name\"\r\n\r\n" +
+                        "$value\r\n"
+                    out.write(part.toByteArray(Charsets.UTF_8))
                 }
                 writeField("model", "whisper-1")
                 writeField("response_format", "verbose_json")
-                out.write("--$boundary
-Content-Disposition: form-data; name="file"; filename="audio.wav"
-Content-Type: audio/wav
-
-".toByteArray())
+                val header = "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n" +
+                    "Content-Type: audio/wav\r\n\r\n"
+                out.write(header.toByteArray(Charsets.UTF_8))
                 wavFile.inputStream().use { it.copyTo(out) }
-                out.write("
---$boundary--
-".toByteArray())
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
             }
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
             val segs = json.optJSONArray("segments") ?: return emptyList()
@@ -240,11 +212,8 @@ Content-Type: audio/wav
         }
     }
 
-    /**
-     * Energy-based Voice Activity Detection (VAD) window detector used when no Whisper server is set.
-     */
     private fun detectVadSpeechWindows(pcm16k: ShortArray): List<DubSegment> {
-        val frameSize = 1600 // 100ms frames
+        val frameSize = 1600
         val segments = mutableListOf<DubSegment>()
         var inSpeech = false
         var startSec = 0.0
@@ -267,7 +236,7 @@ Content-Type: audio/wav
                 silenceFrames = 0
             } else if (inSpeech) {
                 silenceFrames++
-                if (silenceFrames >= 5) { // 500ms pause
+                if (silenceFrames >= 5) {
                     if (timeSec - startSec >= 0.4) {
                         segments.add(
                             DubSegment(
@@ -346,12 +315,12 @@ Content-Type: audio/wav
                 put("WAVE".toByteArray())
                 put("fmt ".toByteArray())
                 putInt(16)
-                putShort(1) // PCM
-                putShort(1) // Mono
+                putShort(1)
+                putShort(1)
                 putInt(sampleRate)
                 putInt(byteRate)
-                putShort(2) // Block align
-                putShort(16) // Bits per sample
+                putShort(2)
+                putShort(16)
                 put("data".toByteArray())
                 putInt(byteData.size)
             }
