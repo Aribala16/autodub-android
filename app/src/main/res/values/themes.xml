@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.AutoDubPlayer" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#FF6D00</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="android:windowBackground">#121316</item>
+    </style>
+</resources>
